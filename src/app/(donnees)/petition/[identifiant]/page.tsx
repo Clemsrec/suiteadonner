@@ -61,6 +61,20 @@ function identifiantValide(identifiant: string): boolean {
   return /^\d{1,8}$/.test(identifiant);
 }
 
+/**
+ * Titre de page d'une pétition, limité à 70 caractères (au-delà, les moteurs le
+ * tronquent) : le titre officiel est coupé au dernier mot entier, suivi de « … ».
+ */
+function titrePetition(identifiant: string, titre: string): string {
+  const debut = `Pétition n°${identifiant} : `;
+  const complet = `${debut}${titre}`;
+  if (complet.length <= 70) return complet;
+  const place = 70 - debut.length - 1;
+  const coupe = titre.slice(0, place);
+  const dernierEspace = coupe.lastIndexOf(" ");
+  return `${debut}${(dernierEspace > place / 2 ? coupe.slice(0, dernierEspace) : coupe).replace(/[\s,;:.!?-]+$/, "")}…`;
+}
+
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const { identifiant } = await params;
   if (!identifiantValide(identifiant)) return { title: `Pétition introuvable — ${SITE_NAME}` };
@@ -69,7 +83,7 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
     const absente = await chargerAbsente(identifiant);
     if (!absente) return { title: `Pétition introuvable — ${SITE_NAME}` };
     return {
-      title: `Pétition n°${identifiant} : ${absente.p.titre}`,
+      title: titrePetition(identifiant, absente.p.titre),
       description: `Publiée sur la plateforme de l'Assemblée nationale, absente du fichier de données ouvertes · ${formatSignatures(absente.p.nbVotes)} soutiens au relevé du ${formatFrDate(absente.releveLe)}.`,
       alternates: { canonical: `/petition/${identifiant}` },
       robots: { index: false, follow: true },
@@ -85,7 +99,7 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
     `${formatFrDate(p.datePublication)}. ${extrait}`;
 
   return {
-    title: `Pétition n°${p.identifiant} : ${p.titre}`,
+    title: titrePetition(p.identifiant, p.titre),
     description,
     alternates: { canonical: `/petition/${p.identifiant}` },
     openGraph: {
