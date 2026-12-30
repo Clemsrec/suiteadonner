@@ -12,6 +12,12 @@
 # tant que le fichier n'a pas changé — l'import compare son en-tête `last-modified`
 # à celui de la version déjà importée et sort sans rien écrire s'ils sont égaux.
 #
+# L'import compare aussi le contenu du fichier à la base avant d'écrire
+# (scripts/lib/controle-avant-import.mjs) : pétitions disparues, signatures en
+# baisse, textes modifiés. Au-delà des seuils, le run échoue et le site garde les
+# chiffres précédents ; chaque passage du lundi échoue alors à son tour, jusqu'à
+# ce que quelqu'un ait vérifié et relancé avec « accepter_ecarts ».
+#
 # Auth : compte de service `import-petitions@suiteadonner.iam.gserviceaccount.com`
 # (rôle datastore.user uniquement), clé JSON dans le secret GCP_SA_KEY. Un
 # compte de service ne subit pas la réauthentification hebdomadaire imposée aux
@@ -39,6 +45,10 @@ on:
     inputs:
       force:
         description: "Réimporter même si le fichier officiel est inchangé"
+        type: boolean
+        default: false
+      accepter_ecarts:
+        description: "Importer malgré des écarts inhabituels (après les avoir vérifiés sur la plateforme)"
         type: boolean
         default: false
 
@@ -80,7 +90,7 @@ jobs:
           NEXT_PUBLIC_ALGOLIA_APP_ID: B8GIER7BSB
           NEXT_PUBLIC_ALGOLIA_INDEX_NAME: petitions
           ALGOLIA_ADMIN_KEY: ${{ secrets.ALGOLIA_ADMIN_KEY }}
-        run: npm run verifier && node scripts/import-petitions.mjs ${{ inputs.force && '--force' || '' }}
+        run: npm run verifier && node scripts/import-petitions.mjs ${{ inputs.force && '--force' || '' }} ${{ inputs.accepter_ecarts && '--accepter-ecarts' || '' }}
 
       # Pétitions publiées sur la plateforme mais absentes du fichier
       # (scripts/relever-absentes.mjs, issue datagouv 839). Indépendant de

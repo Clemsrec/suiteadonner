@@ -111,7 +111,7 @@ framework, abondamment commentés :
 | [verifier-affirmations.mjs](scripts/verifier-affirmations.mjs) | `npm run verifier:textes` | Lit le HTML produit par le build et casse dès qu'une phrase nouvelle porte un absolu sans être déclarée avec ce qui la fonde. Vérifie les preuves : une promesse dont le code cesse d'être porteur nomme la phrase devenue fausse. |
 | [verifier-errata.mjs](scripts/verifier-errata.mjs) | `npm run verifier:errata` | Retrouve dans l'historique git chaque phrase citée sur `/corrections`. Refuse un erratum dont la phrase n'a jamais été affichée. |
 | [verifier-tiers.mjs](scripts/verifier-tiers.mjs) | `npm run verifier:tiers` | Compare les domaines tiers autorisés par la CSP à ceux déclarés dans [src/lib/tiers.ts](src/lib/tiers.ts), que lisent les pages légales. Casse dans les deux sens. |
-| [import-petitions.mjs](scripts/import-petitions.mjs) | `npm run import:petitions` | Vérifie, puis importe le CSV dans Firestore et synchronise l'index Algolia. `--dry-run` pour analyser sans écrire. |
+| [import-petitions.mjs](scripts/import-petitions.mjs) | `npm run import:petitions` | Vérifie, puis importe le CSV dans Firestore et synchronise l'index Algolia. `--dry-run` pour analyser sans écrire. S'arrête sans rien écrire si le fichier s'écarte trop de la base (voir ci-dessous) ; `--accepter-ecarts` pour passer outre après vérification. |
 | [relever-absentes.mjs](scripts/relever-absentes.mjs) | `npm run relever:absentes` | Relève les pétitions publiées sur la plateforme mais absentes du fichier ouvert (numéros jamais relus par le pipeline de data.gouv.fr), lit leur statut et leur texte de décision, applique les règles du fichier et écrit `meta/absentes`. Lancé chaque lundi après l'import. `--dry-run` pour analyser sans écrire. |
 | [fetch-debats.mjs](scripts/fetch-debats.mjs) | `npm run fetch:debats` | Aspire les comptes rendus intégraux des séances publiques (flux XML DILA) vers `.corpus/`. |
 | [fetch-reunions.mjs](scripts/fetch-reunions.mjs) | `npm run fetch:reunions` | Extrait de l'agenda de l'Assemblée les réunions de commission où une pétition figure à l'ordre du jour, lit les comptes rendus de ces réunions et en tire la décision votée, relève les classements d'office en bloc, et rattache les rapports déposés au terme d'un examen. Rapproche aussi, par leur seul numéro, les pétitions de `meta/absentes`. `--push` pour écrire dans Firestore. |
@@ -122,6 +122,21 @@ La logique de lecture, normalisation et classification est centralisée dans
 entre l'import et les contrôles : une règle ne peut pas diverger entre ce qui
 est importé et ce qui est testé. Son miroir TypeScript côté site est
 [src/lib/petitions.ts](src/lib/petitions.ts).
+
+Avant d'écrire, l'import compare le fichier du jour à ce que la base contient
+déjà ([scripts/lib/controle-avant-import.mjs](scripts/lib/controle-avant-import.mjs)).
+Il s'arrête sans rien modifier dans trois cas :
+
+- une pétition publiée sur le site n'est plus dans le fichier ;
+- une pétition a moins de signatures qu'à l'import précédent, ou n'en a plus ;
+- plus de dix pétitions ont un titre, une description ou un texte de décision
+  modifié ou effacé. En dessous, elles sont listées sans arrêter l'import.
+
+Le site garde alors les chiffres de la semaine précédente. Le journal du run
+nomme les pétitions concernées : les comparer à leur page sur la plateforme
+officielle, puis, si les écarts sont réels, relancer avec `--accepter-ecarts` —
+ou, sur GitHub, Actions › Import hebdomadaire des pétitions › Run workflow, en
+cochant `accepter_ecarts`.
 
 La lecture des comptes rendus de commission vit dans
 [scripts/lib/comptes-rendus.mjs](scripts/lib/comptes-rendus.mjs). Son en-tête

@@ -10,6 +10,7 @@
 //   node scripts/import-petitions.mjs            # importe si le fichier a changé
 //   node scripts/import-petitions.mjs --dry-run  # analyse et résume, sans écrire
 //   node scripts/import-petitions.mjs --force    # réécrit les documents d'un fichier inchangé, sans toucher au journal
+//   node scripts/import-petitions.mjs --accepter-ecarts   # importe malgré des écarts inhabituels, une fois vérifiés
 //
 // Auth Firestore : credentials Google Cloud ayant accès au projet
 // "suiteadonner" — `gcloud auth application-default login` ou la variable
@@ -25,6 +26,7 @@ import {
   libelleStatut,
   lirePetitions,
 } from "./lib/petitions-source.mjs";
+import { comparerAvantImport } from "./lib/controle-avant-import.mjs";
 
 const dryRun = process.argv.includes("--dry-run");
 
@@ -35,6 +37,10 @@ const dryRun = process.argv.includes("--dry-run");
 // arrivé le 17/08/2026. Par défaut, un fichier inchangé ne déclenche donc
 // aucune écriture ; --force passe outre.
 const force = process.argv.includes("--force");
+
+// Distinct de --force, qui ne dit rien du contenu : relancer un fichier
+// inchangé ne doit pas, au passage, faire accepter des écarts non regardés.
+const accepterEcarts = process.argv.includes("--accepter-ecarts");
 
 // `last-modified` vient du stockage objet qui sert le fichier après redirection
 // (data.gouv.fr → OVH S3) ; c'est la date de dépôt de la version courante, et
@@ -201,8 +207,8 @@ function calculerDelta(precedents, documents, aujourdhui, importPrecedentLe) {
 // 4 000 lectures par semaine ne pèsent rien.
 async function lireEtatPrecedent(db) {
   const snap = await db.collection("petitions").select(
-    "identifiant", "titre", "nbVotes", "seuilAtteint", "recueilTermine", "decisionTexte", "statutSource",
-    "absenteDuFichierDepuis"
+    "identifiant", "titre", "description", "nbVotes", "seuilAtteint", "recueilTermine", "decisionTexte",
+    "statutSource", "absenteDuFichierDepuis"
   ).get();
   const precedents = snap.docs.map((d) => d.data());
   const stats = await db.collection("meta").doc("stats").get();
@@ -226,17 +232,14 @@ async function lireSourcePrecedente(db) {
   return stats.exists ? (stats.data().sourceModifieLe ?? null) : null;
 }
 
-async function ecrireFirestore(db, documents, stats, aujourdhui, sourceModifieLe, memeFichier) {
+async function ecrireFirestore(db, documents, stats, aujourdhui, sourceModifieLe, memeFichier, etatPrecedent) {
   const { Timestamp } = await import("firebase-admin/firestore");
+  const { precedents, importPrecedentLe } = etatPrecedent;
 
   // Le delta se calcule AVANT d'écraser la collection ; s'il échoue, l'import
   // continue sans journal — la mise à jour des données passe avant le récit.
   let delta = null;
-  let precedents = null;
   try {
-    const etat = await lireEtatPrecedent(db);
-    precedents = etat.precedents;
-    const { importPrecedentLe } = etat;
     if (precedents.length) delta = calculerDelta(precedents, documents, aujourdhui, importPrecedentLe);
     console.log(
       delta
@@ -266,18 +269,14 @@ async function ecrireFirestore(db, documents, stats, aujourdhui, sourceModifieLe
   // signature » comme si l'import du jour le disait. Une pétition qui revient
   // est réécrite par le `set` ci-dessus, et perd donc sa marque.
   const absentes = [];
-  if (precedents) {
-    const lus = new Set(documents.map((d) => d.identifiant));
-    for (const p of precedents) {
-      if (lus.has(p.identifiant)) continue;
-      absentes.push(p.identifiant);
-      if (!p.absenteDuFichierDepuis) {
-        await db.collection("petitions").doc(p.identifiant).update({ absenteDuFichierDepuis: aujourdhui });
-        console.log(`  n° ${p.identifiant} absente du fichier : marquée, non supprimée.`);
-      }
+  const lus = new Set(documents.map((d) => d.identifiant));
+  for (const p of precedents) {
+    if (lus.has(p.identifiant)) continue;
+    absentes.push(p.identifiant);
+    if (!p.absenteDuFichierDepuis) {
+      await db.collection("petitions").doc(p.identifiant).update({ absenteDuFichierDepuis: aujourdhui });
+      console.log(`  n° ${p.identifiant} absente du fichier : marquée, non supprimée.`);
     }
-  } else {
-    console.error("État précédent illisible : les pétitions sorties du fichier ne sont pas marquées.");
   }
 
   await db
@@ -375,6 +374,43 @@ async function synchroniserAlgolia(documents, absentes) {
   }
 }
 
+// Compare le fichier à la base et dit si l'import peut continuer. Rend `false`
+// sans avoir rien écrit : le site garde alors les chiffres de l'import précédent.
+function controlerAvantEcriture(precedents, documents) {
+  const { disparues, baisses, textesModifies, blocages } = comparerAvantImport(precedents, documents);
+
+  console.log("\n--- Comparaison avec l'import précédent ---");
+  console.log(
+    `  ${disparues.length} pétition(s) disparue(s) · ${baisses.length} baisse(s) de signatures · ` +
+      `${textesModifies.length} texte(s) modifié(s)`
+  );
+  const LISTE_MAX = 20;
+  const lister = (liste, detail) => {
+    for (const p of liste.slice(0, LISTE_MAX)) console.log(`    n° ${p.identifiant} ${detail(p)} · ${p.titre}`);
+    if (liste.length > LISTE_MAX) console.log(`    … et ${liste.length - LISTE_MAX} autre(s)`);
+  };
+  lister(disparues, () => "n'est plus dans le fichier");
+  lister(baisses, (p) => `${p.de} -> ${p.vers ?? "non renseigné"} signatures`);
+  lister(textesModifies, (p) => `${p.champs.join(", ")}`);
+
+  if (!blocages.length) return true;
+  if (accepterEcarts) {
+    console.log(`\n--accepter-ecarts : import poursuivi malgré ${blocages.length} écart(s) inhabituel(s).`);
+    return true;
+  }
+
+  const resume = `Import arrêté, rien n'a été écrit : ${blocages.join(" ; ")}.`;
+  // Forme reconnue par GitHub Actions, qui l'affiche en tête de la page du run.
+  if (process.env.GITHUB_ACTIONS) console.log(`::error::${resume}`);
+  console.error(
+    `\n${resume}\n` +
+      "Le site garde les chiffres de l'import précédent. Comparer les pétitions listées ci-dessus à leur\n" +
+      "page sur petitions.assemblee-nationale.fr. Si les écarts sont réels, relancer avec --accepter-ecarts\n" +
+      "(sur GitHub : Actions, Import hebdomadaire des pétitions, Run workflow, cocher « accepter_ecarts »)."
+  );
+  return false;
+}
+
 async function main() {
   const aujourdhui = new Date().toISOString().slice(0, 10);
   const { records, sourceModifieLe } = await telecharger();
@@ -408,8 +444,16 @@ async function main() {
     return;
   }
 
+  // Une base illisible fait échouer l'import ici : sans point de comparaison,
+  // mieux vaut garder la semaine passée que publier sans contrôle.
+  const etatPrecedent = await lireEtatPrecedent(db);
+  if (!controlerAvantEcriture(etatPrecedent.precedents, documents)) {
+    process.exitCode = 1;
+    return;
+  }
+
   console.log("\nÉcriture dans Firestore (collection `petitions` + `meta/stats` + `meta/sitemap` + `meta/journal`)...");
-  const absentes = await ecrireFirestore(db, documents, stats, aujourdhui, sourceModifieLe, memeFichier);
+  const absentes = await ecrireFirestore(db, documents, stats, aujourdhui, sourceModifieLe, memeFichier, etatPrecedent);
   await synchroniserAlgolia(documents, absentes);
   console.log("\nImport terminé.");
 }
